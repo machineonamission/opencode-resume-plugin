@@ -20,6 +20,8 @@ function isCompatiblePackage(pkg: string | undefined): boolean {
 }
 
 // Concatenate the text parts of a stored assistant message, to detect a partial output.
+// Only visible `text` blocks count: token-level continuation needs the assistant tail to carry
+// the partial answer. (Reasoning-only aborts legitimately have nothing to continue into.)
 function assistantText(message: any): string {
   if (message?.type !== "assistant") return ""
   const content = message?.content
@@ -45,6 +47,7 @@ function textOfRequestMessage(message: any): string {
 export default Plugin.define({
   id: "opencode-resume",
   async setup(ctx) {
+    console.log("[resume] setup start")
     // Per-session interruption reason recorded since the last non-interrupted outcome.
     const interrupted = new Map<string, string>()
     // Per-session providerIDs we detected as token-continuation-capable (from session context reads).
@@ -65,6 +68,7 @@ export default Plugin.define({
       }
     }
     await refreshCompatibility()
+    console.log("[resume] compatibility refreshed", [...compatibleCache.keys()])
 
     // --- Resumable bookkeeping + RPC eventing ------------------------------
 
@@ -92,7 +96,8 @@ export default Plugin.define({
     // --- RPC contract ------------------------------------------------------
 
     let rpcHandle: any = null
-    rpcHandle = await ctx.rpc.register(ResumeRPC as never, {
+    try {
+      rpcHandle = await ctx.rpc.register(ResumeRPC as never, {
       async resume(input: any) {
         const sessionID = input?.sessionID as string
         if (!sessionID) return { ok: false, reason: "invalid" }
@@ -101,11 +106,21 @@ export default Plugin.define({
         // Guard: only resume when the tail of history is a partial assistant turn.
         let messages: any[] = []
         try {
-          messages = (await ctx.session.context({ sessionID })) as any
+          const ctxResult: any = await ctx.session.context({ sessionID })
+          messages = Array.isArray(ctxResult) ? ctxResult : (ctxResult?.data ?? [])
         } catch {
           return { ok: false, reason: "read-failed" }
         }
-        const last = messages[messages.length - 1]
+        // The stored tail after an interrupt is an `idle` marker message, not the assistant turn;
+        // scan backwards past non-content markers (idle/system) to find the last substantive turn.
+        let last: any = null
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const m = messages[i]
+          if (m?.type === "idle" || m?.type === "system") continue
+          last = m
+          break
+        }
+        console.log("[resume] guard tail", JSON.stringify({ n: messages.length, type: last?.type }).slice(0, 200))
         const hasPartial = last && last.type === "assistant" && assistantText(last).trim().length > 0
         if (!hasPartial) {
           // Nothing to continue token-wise; clear the marker so the UI settles.
@@ -133,12 +148,16 @@ export default Plugin.define({
         return { ok: true }
       },
 
-      list() {
+      async list() {
         const resumable: Array<{ sessionID: string; reason: string }> = []
         for (const [sessionID, reason] of interrupted) resumable.push({ sessionID, reason })
         return { resumable }
       },
-    })
+      } as any)
+      console.log("[resume] rpc registered")
+    } catch (err) {
+      console.log("[resume] rpc register FAILED", err)
+    }
 
     // --- Event subscription ------------------------------------------------
 
@@ -208,6 +227,7 @@ export default Plugin.define({
 
       // The token-resume flag is consumed on the first primary call of this resume cycle.
       if (pendingTokenResume.has(sessionID)) {
+        console.log("[resume] context hook pending; provider", providerID, "cached", compatible, "tokenResume", isTokenResume)
         if (!isTokenResume) pendingTokenResume.delete(sessionID)
       }
       if (!isTokenResume) return
@@ -219,6 +239,9 @@ export default Plugin.define({
       if (text && text.trim() === RESUME_MARKER.trim()) {
         // Drop the trailing synthetic user message so the request ends on the assistant tail.
         messages.pop()
+        console.log("[resume] STRIPPED marker from outgoing request (token continuation)")
+      } else {
+        console.log("[resume] hook fired, last msg not marker:", JSON.stringify(text).slice(0, 80))
       }
     })
   },

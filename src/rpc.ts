@@ -26,7 +26,6 @@ export const ResumeRPC = Rpc.define({
         type: "object",
         properties: { sessionID: { type: "string" } },
         required: ["sessionID"],
-        additionalProperties: false,
       },
       output: {
         type: "object",
@@ -35,12 +34,11 @@ export const ResumeRPC = Rpc.define({
           reason: { type: "string" },
         },
         required: ["ok"],
-        additionalProperties: false,
       },
     },
     /** Full resumable snapshot, for a window that just loaded (RPC events are live-only). */
     list: {
-      input: { type: "object", properties: {}, additionalProperties: false },
+      input: { type: "object", properties: {} },
       output: {
         type: "object",
         properties: {
@@ -53,12 +51,10 @@ export const ResumeRPC = Rpc.define({
                 reason: { type: "string" },
               },
               required: ["sessionID", "reason"],
-              additionalProperties: false,
             },
           },
         },
         required: ["resumable"],
-        additionalProperties: false,
       },
     },
   },
@@ -74,7 +70,6 @@ export const ResumeRPC = Rpc.define({
           reason: { type: "string" },
         },
         required: ["sessionID", "resumable"],
-        additionalProperties: false,
       },
     },
   },

@@ -34,7 +34,7 @@ export default Plugin.define({
     // definition is structurally the same at runtime, so narrow through at the boundary.
     type ResumeRpcClient = {
       resume: (input: { sessionID: string }) => Promise<unknown>
-      list: () => Promise<unknown>
+      list: (input: Record<string, never>) => Promise<unknown>
       events: { on: (name: "changed", handler: (event: { data: unknown }) => void) => () => void }
     }
     function resumeRpc(client = ctx.client) {
@@ -42,10 +42,13 @@ export default Plugin.define({
     }
 
     async function doResume(sessionID: string) {
+      console.log("[resume-gui] doResume", sessionID)
       mark(sessionID, false)
       try {
-        await resumeRpc().resume({ sessionID })
-      } catch {
+        const out = await resumeRpc().resume({ sessionID })
+        console.log("[resume-gui] resume result", JSON.stringify(out))
+      } catch (err) {
+        console.log("[resume-gui] resume FAILED", err)
         // Server events / list() resync will correct state.
       }
       sync()
@@ -54,14 +57,17 @@ export default Plugin.define({
     async function sync() {
       const client = ctx.client
       try {
-        const response = (await resumeRpc(client).list()) as {
+        // NOTE: the argument must be passed explicitly — the client serialises a missing
+        // argument as an absent `input` key, and the server rejects undefined input.
+        const response = (await resumeRpc(client).list({})) as {
           resumable?: Array<{ sessionID: string; reason?: string }>
         }
         if (client !== ctx.client) return
         const next: Record<string, ResumeChanged> = {}
         for (const entry of response.resumable ?? []) next[entry.sessionID] = { sessionID: entry.sessionID, resumable: true }
         setState(next)
-      } catch {
+      } catch (err) {
+        console.log("[resume-gui] list() failed", err)
         // Server not reachable yet; will resync on next trigger.
       }
     }
@@ -99,6 +105,7 @@ export default Plugin.define({
       const sessionID = activeSessionID()
       if (!sessionID) return
       if (button.getAttribute("data-resume") === "1" && button.getAttribute("data-resume-session") === sessionID) return
+      console.log("[resume-gui] patching send button for", sessionID)
 
       if (!originals.has(button)) {
         originals.set(button, {
@@ -181,6 +188,7 @@ export default Plugin.define({
     const onClick = (event: MouseEvent) => {
       const button = (event.target as HTMLElement | null)?.closest?.(SUBMIT_SELECTOR) as HTMLButtonElement | null
       if (!button || button.getAttribute("data-resume") !== "1") return
+      console.log("[resume-gui] intercepted resume click")
       event.preventDefault()
       event.stopImmediatePropagation()
       const sessionID = button.getAttribute("data-resume-session")

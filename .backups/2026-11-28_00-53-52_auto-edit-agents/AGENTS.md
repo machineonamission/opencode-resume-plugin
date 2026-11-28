@@ -1,0 +1,88 @@
+# opencode-resume
+
+OpenCode (v2.3.0) desktop plugin: when a turn is interrupted (manual stop, provider error, any
+non-success end), the empty composer's greyed-out send button becomes a **resume** button; clicking it
+continues the assistant turn. For generic OpenAI-compatible providers (llama.cpp / llama-server and
+anything else resolving to the `openai-compatible` provider package) it does true token-level
+continuation; for every other provider it falls back to the standard synthetic-user "continue"
+message.
+
+## How it works
+
+- **Server part (`src/index.ts`)** owns all state (survives window reloads):
+  - Subscribes to `session.execution.started/succeeded/failed/interrupted` + `session.deleted` +
+    `provider.updated`. Any non-success end marks the session resumable (reason `user` / `failed` /
+    `inactivity` / `shutdown`); `superseded` interrupts are NOT resumable (a new prompt took over).
+  - Exposes RPC `opencode-resume` (`src/rpc.ts`): `resume({sessionID})`, `list()`, event `changed`
+    (live-only → GUI resyncs via `list()` on load/reconnect/session switch).
+  - `resume()` guards that the stored history tail is an assistant message with non-empty text, then
+    admits `RESUME_MARKER` (see `src/rpc.ts`) as a `delivery: "steer"` synthetic — this wakes the
+    idle session (synthetic admit → execution.wake) and creates a new assistant step.
+  - `session.hook("context")`: if a token-resume is pending and the request's provider package
+    matches the openai-compatible hints, the trailing marker user-message is **popped from the
+    outgoing request only** (history keeps it) → request ends on the assistant partial →
+    llama.cpp/llama-server continues decoding at the token level. For other providers the marker
+    stays as a user message that instructs the model to continue (the standard shape).
+- **GUI part (`src/gui.tsx`, built to `dist/gui-experimental.cjs` via the `gui()` vite preset)**:
+  - `ComposerPill` "Resume" (warning tone) above the composer while resumable.
+  - DOM-patches `button[data-action="composer-submit"]` (stable host attr) when resumable && the
+    composer is empty: swaps the inner `<svg>` for a play/continue triangle, sets
+    `data-resume="1"`, `aria-label="Resume"`, enables the button, amber color via injected
+    `Style` CSS. A document **capture-phase** click listener intercepts the click
+    (`stopImmediatePropagation`) and calls the RPC `resume`. `MutationObserver` re-applies after
+    Solid re-renders; state is restored when the composer is non-empty / not resumable.
+  - Hidden `bind: "enter"` command: on an empty, focused composer of a resumable session, Enter
+    resumes instead of doing nothing. `/resume` slash + palette commands; "Dismiss resume" command.
+  - Resumable state = server truth (RPC event `changed` + `list()` resync); optimistic clear on click.
+
+## Files
+
+- `src/rpc.ts` — shared RPC contract + `RESUME_MARKER` (exact-match invariant with server hook).
+- `src/index.ts` — server part (events, RPC, context hook).
+- `src/gui.tsx` — GUI part (pill, commands, send-button patch).
+- `vite.config.ts` — `gui()` preset writes `dist/gui-experimental.cjs`.
+
+## Build / install / dev
+
+```sh
+npm install            # esbuild postinstall must be approved: npm install-scripts approve esbuild
+npm run build          # vite build → dist/gui-experimental.cjs
+npx tsc                # typecheck
+```
+
+Installed by adding the directory path to the `plugins` array in
+`~/.config/opencode/opencode.jsonc` (global config only — GUI plugins are not read from project
+config). Restart OpenCode Desktop to load; `vite build --watch` + GUI plugin hot-reload works for
+dev iteration.
+
+## Gotchas / verified facts (v2.3.0)
+
+- The v2 repo checkout is stale (2.0.26); API surface was verified against npm
+  `@opencode/plugin@2.3.0` / `@opencode/client@2.3.0` d.ts (probe copy at
+  `/tmp/opencode-resume-probe/node_modules`) and by string-grepping the installed desktop app.asar.
+- `@opencode/client`'s `client.rpc()` typing wants a "portable" definition; the
+  `@opencode/plugin/rpc` one is structurally identical at runtime → cast through `as never` at the
+  boundary (see `resumeRpc()` in `src/gui.tsx`).
+- 2.3.0 GUI plugin declarations have no custom-`icons` field → the resume triangle is injected
+  straight into the host button's `<svg>`, and the pill uses the built-in `refresh` icon.
+- Disabled buttons swallow clicks → the patch must `button.disabled = false` and rely on the
+  capture-phase document listener.
+- `session.synthetic` admits an inbox item AND wakes execution (resume defaults truthy) — that's what
+  makes idle-session resume work.
+- Partial assistant text IS persisted and replayed; each new step gets a fresh assistant message
+  (the resumed continuation renders as a second bubble — accepted).
+- The `context` hook mutates only the outgoing request, never stored history.
+
+## Test checklist (manual, in OpenCode Desktop)
+
+1. Start a long answer on a llama.cpp (openai-compatible) session, hit stop mid-stream → pill
+   appears, empty composer shows amber triangle.
+2. Click it → new assistant bubble continues from the partial tail (verify token-wise continuation
+   on the llama-server side, e.g. no repeated text).
+3. Same on an Anthropic/OpenAI session → marker survives into request (check logs), model continues
+   as a normal "continue" turn.
+4. Interrupt right after a tool call → resume still works (marker kept even for compatible
+   providers is fine; strip only affects the request shape).
+5. Provider error (stop llama-server mid-stream) → same affordance via `execution.failed`.
+6. Type into composer → button restores to normal send; empty + Enter still resumes.
+7. Restart the desktop app mid-interrupted-state → pill/affordance reappears (list() resync).
