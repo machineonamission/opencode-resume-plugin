@@ -1,9 +1,18 @@
 {
-  "name": "opencode-resume",
+  "name": "@machineonamission/opencode-resume",
   "version": "0.1.0",
   "type": "module",
   "description": "Resume interrupted OpenCode sessions from the composer: one keypress continues an interrupted assistant turn on llama.cpp / OpenAI-compatible providers.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/machineonamission/opencode-resume-plugin.git"
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./rpc": "./src/rpc.ts",
