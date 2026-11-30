@@ -30,52 +30,59 @@ export default Plugin.define({
       return ctx.sessions.current()?.id
     }
 
-    // @opencode/client types expect a "portable" RPC definition; the @opencode/plugin/rpc
-    // definition is structurally the same at runtime, so narrow through at the boundary.
+    // The GUI must talk to the server that OWNS the session, not the desktop app's own sidecar:
+    // sessions on remote servers (SSH/HTTP) live there, and the plugin's server part — which
+    // tracks the interrupts and runs the resume — is installed on that server. `session.server.client`
+    // is exactly that client; ctx.client is only the fallback (e.g. the sidecar's own sessions).
     type ResumeRpcClient = {
       resume: (input: { sessionID: string }) => Promise<unknown>
       list: (input: Record<string, never>) => Promise<unknown>
       events: { on: (name: "changed", handler: (event: { data: unknown }) => void) => () => void }
     }
-    function resumeRpc(client = ctx.client) {
-      return client.rpc(ResumeRPC as never) as unknown as ResumeRpcClient
+    function resumeRpc(client: unknown) {
+      return (client as any).rpc(ResumeRPC as never) as unknown as ResumeRpcClient
+    }
+
+    function clientForSession(sessionID: string) {
+      const session = ctx.sessions.list().find((s) => s.id === sessionID)
+      return session?.server?.client ?? ctx.client
     }
 
     async function doResume(sessionID: string) {
       console.log("[resume-gui] doResume", sessionID)
       mark(sessionID, false)
       try {
-        const out = await resumeRpc().resume({ sessionID })
+        const out = await resumeRpc(clientForSession(sessionID)).resume({ sessionID })
         console.log("[resume-gui] resume result", JSON.stringify(out))
       } catch (err) {
         console.log("[resume-gui] resume FAILED", err)
         // Server events / list() resync will correct state.
       }
-      sync()
+      void sync(clientForSession(sessionID))
     }
 
-    async function sync() {
-      const client = ctx.client
+    async function sync(client: unknown) {
       try {
         // NOTE: the argument must be passed explicitly — the client serialises a missing
         // argument as an absent `input` key, and the server rejects undefined input.
         const response = (await resumeRpc(client).list({})) as {
           resumable?: Array<{ sessionID: string; reason?: string }>
         }
-        if (client !== ctx.client) return
         const next: Record<string, ResumeChanged> = {}
         for (const entry of response.resumable ?? []) next[entry.sessionID] = { sessionID: entry.sessionID, resumable: true }
         setState(next)
       } catch (err) {
         console.log("[resume-gui] list() failed", err)
-        // Server not reachable yet; will resync on next trigger.
+        // Server not reachable yet (or does not run the plugin); will resync on next trigger.
       }
     }
 
-    // ---- resumable state: RPC events + resync on (re)connect and session change
+    // ---- resumable state: track the CURRENT session's server, resubscribe on switch/restart
     createEffect(() => {
-      void ctx.client // reactive: re-runs when the sidecar server restarts
-      const rpc = resumeRpc()
+      const session = ctx.sessions.current()
+      const client = session?.server?.client
+      if (!client) return
+      const rpc = resumeRpc(client)
       const unsubscribe = rpc.events.on("changed", (event) => {
         const data = event.data as ResumeChanged
         if (data && typeof data.sessionID === "string") mark(data.sessionID, data.resumable === true)
@@ -85,11 +92,7 @@ export default Plugin.define({
           unsubscribe()
         } catch {}
       })
-      void sync()
-    })
-    createEffect(() => {
-      void activeSessionID() // re-sync when switching sessions (cheap, catches missed live events)
-      void sync()
+      void sync(client)
     })
 
     // ---- the send button becomes a resume button when the composer is empty

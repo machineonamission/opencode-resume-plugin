@@ -131,3 +131,23 @@ npm by an unrelated package — never use it.
 5. Provider error (stop llama-server mid-stream) → same affordance via `execution.failed`.
 6. Type into composer → button restores to normal send; empty + Enter still resumes.
 7. Restart the desktop app mid-interrupted-state → pill/affordance reappears (list() resync).
+
+## Portability findings (2026-11-30, verified against @opencode/plugin 2.3.0 typings + GUI docs)
+
+- GUI SDK `ctx.client` is **the desktop app's own sidecar server**, always. Windows connected to a
+  remote server (HTTP/SSH/WSL) still run the GUI bundle (main process ships the sidecar's bundles
+  to every window), but a plugin using ctx.client would query the sidecar, not the session's server
+  → the resume UI looked dead on the md3 service. Fix: use `session.server.client` (ServerRef.client,
+  "the server's API client") for list/resume/events, per current session. 0.1.1 does this.
+- The GUI bundle on a remote-connected desktop comes from that desktop's LOCAL config install, but
+  the interrupt tracking + context hook must be on the server running the session — for
+  opencode.melhome.me that's the md3 service (NixOS plugins list). One entry per machine is
+  unavoidable (desktop loads bundles only from its own server).
+- Web UI (opencode.melhome.me in a browser): GUI plugins do NOT load there — third-party GUIs are
+  desktop-app-only (sidecar-served); the web platform bits in the SDK (`platform:"web"`,
+  localStorage stores) exist but the web app loads no third-party GUI bundles in 2.3.0. A server
+  cannot push GUI code to clients. Not fixable from plugin side.
+- Free/hosted providers: an abort can leave no flushed assistant text → old guard returned
+  `no-partial-output` and the UI silently vanished. Now resume ALWAYS admits the marker; token
+  strip only arms when a partial exists, otherwise the marker rides as a user continue message
+  (reason `continue-message` in the resume result / `[resume] guard tail` log line).

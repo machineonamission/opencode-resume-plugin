@@ -103,7 +103,10 @@ export default Plugin.define({
         if (!sessionID) return { ok: false, reason: "invalid" }
         if (!interrupted.has(sessionID)) return { ok: false, reason: "not-interrupted" }
 
-        // Guard: only resume when the tail of history is a partial assistant turn.
+        // Read the history tail to decide the resume SHAPE: a partial assistant turn enables
+        // token-level continuation on OpenAI-compatible providers. Without a partial (abort
+        // before the first text flush, hosted providers that discard unflushed output), the
+        // marker survives as a plain user "continue" message — still a real resume.
         let messages: any[] = []
         try {
           const ctxResult: any = await ctx.session.context({ sessionID })
@@ -122,14 +125,10 @@ export default Plugin.define({
         }
         console.log("[resume] guard tail", JSON.stringify({ n: messages.length, type: last?.type }).slice(0, 200))
         const hasPartial = last && last.type === "assistant" && assistantText(last).trim().length > 0
-        if (!hasPartial) {
-          // Nothing to continue token-wise; clear the marker so the UI settles.
-          clearResumable(sessionID)
-          return { ok: false, reason: "no-partial-output" }
+        if (hasPartial) {
+          // Only attempt token-level continuation when there is actually a partial to continue into.
+          pendingTokenResume.add(sessionID)
         }
-
-        // Mark this session to attempt token-level continuation on the next primary request.
-        pendingTokenResume.add(sessionID)
         interrupted.delete(sessionID) // execution.started will follow; don't double-count
 
         try {
@@ -145,7 +144,7 @@ export default Plugin.define({
           return { ok: false, reason: "admit-failed" }
         }
 
-        return { ok: true }
+        return { ok: true, reason: hasPartial ? "token-continuation" : "continue-message" }
       },
 
       async list() {

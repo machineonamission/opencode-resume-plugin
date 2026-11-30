@@ -31,6 +31,12 @@ absolute project path in the plugins list instead of the package name.
 
 ## Must-know
 
+- GUI RPC must go through `session.server.client` (the session's OWN server), never `ctx.client`
+  (the desktop sidecar): remote-connected windows would otherwise query the wrong server and the
+  plugin would appear dead. The plugin's server part must be installed on the server running the
+  session (for the md3 service that's the plugins list in NixOS settings.nix).
+- Resume works without a flushed partial too: then the marker stays a plain user "continue"
+  message (the token-strip path only arms when the tail carries assistant text).
 - RPC handlers must be `async`. Call RPC methods with an explicit `{}` input.
 - After an interrupt the history tail is an `idle` marker message, not the
   assistant turn: scan backwards past it.
