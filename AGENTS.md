@@ -20,8 +20,14 @@ npm run build   # vite -> dist/
 npx tsc         # typecheck
 ```
 
+Shipped as the public npm package `@machineonamission/opencode-resume`
+(same name as the repo folder; GitHub: machineonamission/opencode-resume-plugin).
 Installed through the `plugins` list in ~/Projects/NIXOS
 `modules/llm/opencode/settings.nix` (opencode.json is generated, don't edit it).
+Loader note: plugin entries must be an npm target or an absolute path — git URLs
+do not work. To publish: `npm login` + `npm publish` (needs the
+`@machineonamission` npm org; bump version first). Dev-on-desktop only: put the
+absolute project path in the plugins list instead of the package name.
 
 ## Must-know
 
